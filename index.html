@@ -22,12 +22,16 @@ main{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
 h1{font-size:1.25rem;margin:0}
 p.sub{margin:0;color:var(--muted);font-size:.9rem}
 input,textarea,select{width:100%;font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
-textarea{min-height:50vh;resize:vertical;font-size:.95rem;line-height:1.4}
+textarea{min-height:30vh;resize:vertical;font-size:.95rem;line-height:1.4}
 .row{display:flex;gap:10px;align-items:end}
 .row>div{flex:1}
 label{font-size:.8rem;color:var(--muted);display:block;margin-bottom:4px}
 button{font:inherit;font-weight:600;border:0;border-radius:10px;padding:14px;background:var(--accent);color:var(--accent-fg);cursor:pointer}
 button:disabled{opacity:.5}
+button.sec{background:transparent;color:var(--accent);border:1px solid var(--accent)}
+#list{display:flex;flex-direction:column;gap:6px}
+.item{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:.85rem;border:1px solid var(--line);border-radius:8px;padding:4px 8px;background:var(--card)}
+button.x{padding:6px 10px;background:transparent;color:var(--muted)}
 #msg{font-size:.85rem;color:var(--muted);min-height:1.2em}
 </style>
 </head>
@@ -72,6 +76,9 @@ button:disabled{opacity:.5}
     </div>
     <div style="flex:0 0 auto"><span id="count" class="sub"></span></div>
   </div>
+  <label style="display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="borders" checked style="width:auto"> Rita ram runt varje meddelande</label>
+  <button id="next" class="sec">Nästa meddelande</button>
+  <div id="list"></div>
   <button id="save">Spara som PDF (A4)</button>
   <div id="msg"></div>
   <div id="out"></div>
@@ -480,36 +487,68 @@ const FONTS={caveat:"AAEAAAAQAQAABAAAR0RFRrPKrJoAAAIoAAACSkdQT1PkSag+AABz0AAAiJB
 const $=id=>document.getElementById(id);
 const text=$('text'),msg=$('msg');
 try{text.value=localStorage.getItem('draft')||''}catch(e){}
+const messages=[];
+try{const m=JSON.parse(localStorage.getItem('msgs')||'[]');if(Array.isArray(m))messages.push(...m)}catch(e){}
+function renderList(){
+  const box=$('list');box.textContent='';
+  try{localStorage.setItem('msgs',JSON.stringify(messages))}catch(e){}
+  if(!messages.length)return;
+  const h=document.createElement('div');h.className='sub';h.textContent='Tillagda meddelanden: '+messages.length;box.appendChild(h);
+  messages.forEach((m,i)=>{
+    const r=document.createElement('div');r.className='item';
+    const t=document.createElement('span');t.textContent=(i+1)+'. '+m.replace(/\s+/g,' ').slice(0,40);
+    const x=document.createElement('button');x.className='x';x.textContent='✕';x.setAttribute('aria-label','Ta bort');
+    x.onclick=()=>{messages.splice(i,1);renderList()};
+    r.appendChild(t);r.appendChild(x);box.appendChild(r);
+  });
+  const c=document.createElement('button');c.className='sec';c.textContent='Rensa alla';
+  c.onclick=()=>{messages.length=0;renderList()};box.appendChild(c);
+}
 function upd(){
   $('count').textContent=text.value.length+' tecken';
   try{localStorage.setItem('draft',text.value)}catch(e){}
 }
-text.addEventListener('input',upd);upd();
+text.addEventListener('input',upd);upd();renderList();
+$('next').addEventListener('click',()=>{
+  if(!text.value.trim()){msg.textContent='Skriv ett meddelande först.';return}
+  messages.push(text.value);text.value='';upd();renderList();text.focus();
+  msg.textContent='Meddelande '+messages.length+' tillagt. Skriv nästa eller spara PDF.';
+});
 
 function makePdf(){
   const {jsPDF}=window.jspdf;
   const doc=new jsPDF({unit:'mm',format:'a4',orientation:'portrait'});
   const size=parseFloat($('size').value);
-  const margin=15,w=parseFloat($('width').value),h=297-margin*2;
-  const lh=size*0.3528*1.35; // radavstånd i mm
   const fv=$('font').value;
   if(FONTS[fv]){doc.addFileToVFS(fv+'.ttf',FONTS[fv]);doc.addFont(fv+'.ttf',fv,'normal')}
   doc.setFont(fv,'normal');doc.setFontSize(size);
-  let y=margin+size*0.3528;
-  const lines=text.value.replace(/\r/g,'').split('\n');
-  for(const para of lines){
-    const wrapped=para===''?['']:doc.splitTextToSize(para,w);
-    for(const l of wrapped){
-      if(y>margin+h){doc.addPage();y=margin+size*0.3528}
-      doc.text(l,margin,y);
-      y+=lh;
-    }
+  const M=10,gap=3,pad=2,bw=parseFloat($('width').value),pw=210-2*M,ph=297-2*M;
+  const lh=size*0.3528*1.35, borders=$('borders').checked;
+  const cols=Math.max(1,Math.floor((pw+gap)/(bw+gap)));
+  const maxLines=Math.max(1,Math.floor((ph-2*pad)/lh));
+  const list=messages.slice(); if(text.value.trim())list.push(text.value);
+  const blocks=[];
+  for(const m of list){
+    const lines=[];
+    for(const para of m.replace(/\r/g,'').replace(/\s+$/,'').split('\n'))
+      (para===''?['']:doc.splitTextToSize(para,bw-2*pad)).forEach(l=>lines.push(l));
+    for(let i=0;i<lines.length;i+=maxLines)blocks.push(lines.slice(i,i+maxLines));
+  }
+  let colY=Array(cols).fill(M);
+  for(const lines of blocks){
+    const H=lines.length*lh+2*pad;
+    let c=0;for(let i=1;i<cols;i++)if(colY[i]<colY[c])c=i;
+    if(colY[c]+H>M+ph+0.01){doc.addPage();colY=Array(cols).fill(M);c=0}
+    const x=M+c*(bw+gap),y=colY[c];
+    if(borders){doc.setDrawColor(150);doc.setLineWidth(0.2);doc.rect(x,y,bw,H)}
+    lines.forEach((l,i)=>doc.text(l,x+pad,y+pad+lh*0.8+i*lh));
+    colY[c]+=H+gap;
   }
   return doc.output('arraybuffer');
 }
 
 $('save').addEventListener('click',async()=>{
-  if(!text.value.trim()){msg.textContent='Skriv någon text först.';return}
+  if(!text.value.trim()&&!messages.length){msg.textContent='Skriv någon text först.';return}
   if(!window.jspdf){msg.textContent='PDF-biblioteket kunde inte laddas.';return}
   const name=($('title').value.trim()||'min-text').replace(/[\\\/:*?"<>|]/g,'-')+'.pdf';
   try{
